@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Justin Zhang: The Detonation</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom styles for a dramatic, slightly silly look */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;700&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #0d1117; /* Dark background */
+            color: #e6e6e6; /* Light text */
+        }
+        .container-card {
+            background-color: #161b22; /* Slightly lighter dark card */
+            border: 2px solid #30363d;
+            box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+        }
+        .prank-heading {
+            text-shadow: 2px 2px 4px rgba(255, 255, 0, 0.7);
+        }
+        .countdown-text {
+            letter-spacing: 0.1em;
+        }
+        /* Simple pulse animation for new sightings */
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .animate-pulse {
+            animation: pulse 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <div id="app-container" class="container-card w-full max-w-4xl p-8 rounded-xl space-y-8">
+        <!-- Navigation Buttons -->
+        <div class="flex flex-wrap justify-center gap-4">
+            <button onclick="setView('prank')" id="prank-btn"
+                class="px-6 py-2 bg-yellow-500 text-black font-bold rounded-lg shadow-lg hover:bg-yellow-400 transition transform hover:scale-[1.03] focus:outline-none focus:ring-4 focus:ring-yellow-500 focus:ring-opacity-50">
+                Justin's Nuclear Fart
+            </button>
+            <button onclick="setView('countdown')" id="countdown-btn"
+                class="px-6 py-2 bg-red-500 text-white font-bold rounded-lg shadow-lg hover:bg-red-400 transition transform hover:scale-[1.03] focus:outline-none focus:ring-4 focus:ring-red-500 focus:ring-opacity-50">
+                Detonation Countdown
+            </button>
+            <button onclick="setView('sightings')" id="sightings-btn"
+                class="px-6 py-2 bg-blue-500 text-white font-bold rounded-lg shadow-lg hover:bg-blue-400 transition transform hover:scale-[1.03] focus:outline-none focus:ring-4 focus:ring-blue-500 focus:ring-opacity-50">
+                Justin Sightings
+            </button>
+        </div>
+
+        <!-- Content Placeholder -->
+        <div id="content-area" class="text-center">
+            <div class="text-gray-400 p-8">Loading secure GFDA network...</div>
+        </div>
+
+    </div>
+
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Enable debug logging for Firebase
+        setLogLevel('debug');
+
+        // --- Firebase Setup and Globals ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let db;
+        let auth;
+        let userId = null;
+        let isAuthReady = false;
+        let unsubscribeSightings = null;
+        let currentSightings = [];
+        let isSightingsInitialized = false;
+
+        // Target Date for the countdown (October 27, 2026)
+        const TARGET_DATE = new Date('2026-10-27T00:00:00').getTime();
+        
+        // Predefined list of global cities for simulated randomness
+        const CITIES = [
+            "Tokyo, Japan", "London, UK", "New York City, USA", "Rio de Janeiro, Brazil",
+            "Cairo, Egypt", "Sydney, Australia", "Moscow, Russia", "Paris, France",
+            "Cape Town, South Africa", "Mumbai, India", "Toronto, Canada", "Berlin, Germany",
+            "Dubai, UAE", "Buenos Aires, Argentina", "Seoul, South Korea", "Istanbul, Turkey",
+            "Shanghai, China", "Lagos, Nigeria", "Mexico City, Mexico", "Rome, Italy"
+        ];
+
+        // Helper to format date as YYYY-MM-DD, specific to Pacific Time (America/Los_Angeles)
+        function getTodayDateString() {
+            const now = new Date();
+            // Use Intl.DateTimeFormat to get the date in MM/DD/YYYY format based on PT
+            const formatter = new Intl.DateTimeFormat('en-US', {
+                year: 'numeric',
+                month: '2-digit',
+                day: '2-digit',
+                timeZone: 'America/Los_Angeles' // Enforces PT/PDT logic
+            });
+            
+            const dateString = formatter.format(now); // e.g., "11/17/2025"
+            // Reformat from MM/DD/YYYY to YYYY-MM-DD for consistent comparison
+            const [MM, DD, YYYY] = dateString.split('/');
+            
+            return `${YYYY}-${MM}-${DD}`;
+        }
+        
+        function getRandomCity() {
+            const randomIndex = Math.floor(Math.random() * CITIES.length);
+            return CITIES[randomIndex];
+        }
+        
+        function getSightingsDocRef() {
+            // Public collection path: /artifacts/{appId}/public/data/justin_sightings/global_data
+            return doc(db, `artifacts/${appId}/public/data/justin_sightings/global_data`);
+        }
+        
+        /**
+         * Checks if the sighting data needs initialization or a daily update.
+         */
+        async function initializeOrUpdateSightings() {
+            if (!db || !userId) return;
+
+            const docRef = getSightingsDocRef();
+            try {
+                const todayDateStr = getTodayDateString();
+                const docSnap = await getDoc(docRef);
+                let data = docSnap.exists() ? docSnap.data() : null;
+                let mustUpdate = false;
+                
+                if (!data || !Array.isArray(data.sightings) || data.sightings.length < 3) {
+                    // Initialize with 3 sightings (only runs once upon first global access)
+                    console.log("Initializing sightings data...");
+                    const initialSightings = [];
+                    for (let i = 0; i < 3; i++) {
+                        initialSightings.push({
+                            id: Date.now() + i,
+                            location: getRandomCity(),
+                            date: todayDateStr,
+                            isNew: i === 2 // Mark one as new for visual effect
+                        });
+                    }
+                    // Sort to ensure the marked 'new' one is at the top initially
+                    initialSightings.sort((a, b) => b.id - a.id); 
+
+                    data = {
+                        sightings: initialSightings,
+                        lastUpdateDate: todayDateStr
+                    };
+                    mustUpdate = true;
+                } else if (data.lastUpdateDate !== todayDateStr) {
+                    // Daily update needed, triggered by PT midnight reset
+                    console.log(`Updating sightings for the new day (PT: ${todayDateStr})...`);
+                    
+                    // Remove 'isNew' flag from previous sightings
+                    data.sightings = data.sightings.map(s => { delete s.isNew; return s; });
+
+                    // Generate ONE new sighting per day
+                    const newSighting = {
+                        id: Date.now(),
+                        location: getRandomCity(),
+                        date: todayDateStr,
+                        isNew: true
+                    };
+                    
+                    // Add new sighting to the beginning
+                    data.sightings.unshift(newSighting); 
+
+                    // Keep the list manageable (e.g., last 10 sightings)
+                    if (data.sightings.length > 10) {
+                        data.sightings.pop();
+                    }
+
+                    data.lastUpdateDate = todayDateStr;
+                    mustUpdate = true;
+                }
+                
+                if (mustUpdate) {
+                    await setDoc(docRef, data, { merge: true });
+                }
+
+                isSightingsInitialized = true;
+
+            } catch (error) {
+                console.error("Error initializing or updating sightings:", error);
+            }
+        }
+        
+        /**
+         * Sets up the real-time listener for the sightings data.
+         */
+        function startSightingsListener() {
+            if (unsubscribeSightings) {
+                unsubscribeSightings();
+            }
+            if (!db || !userId) return;
+            
+            const docRef = getSightingsDocRef();
+            unsubscribeSightings = onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    currentSightings = (data.sightings || []).sort((a, b) => b.id - a.id); 
+                } else {
+                    currentSightings = [];
+                }
+                // Re-render only if on the sightings page to update the list
+                if (currentView === 'sightings') {
+                    renderSightingsContentAndDisplay();
+                }
+            }, (error) => {
+                console.error("Error listening to sightings:", error);
+                currentSightings = [];
+                renderSightingsContentAndDisplay(); // Render with empty list on error
+            });
+        }
+
+        // --- Content Rendering Functions ---
+
+        /**
+         * Generates the HTML content for the main prank page.
+         */
+        function renderPrankContent() {
+            return `
+                <h1 class="text-4xl sm:text-5xl font-extrabold mb-6 text-yellow-400 prank-heading">
+                    Justin's Nuclear Fart
+                </h1>
+                <p class="text-lg leading-relaxed text-gray-300">
+                    It is with both fear and awe that the scientific community confirms the existence of 
+                    **Justin Zhang's Supercharged Fart**. This isn't just gas; it's a naturally occurring, 
+                    bio-geological phenomenon—a gaseous energy source that has been slowly compounding 
+                    since the first time he ate a chili dog. Experts estimate the internal pressure is 
+                    equivalent to 50 tons of TNT, quietly awaiting a critical moment. 
+                    Furthermore, recent physics models (G.F.D.A. Report Alpha-7) suggest that Justin's sheer mass has warped the local space-time continuum, allowing him to bypass physical travel altogether. When he wants to go somewhere, he is, by all relativistic metrics, **already there**.
+                    He carries an unseen, silent threat, making him both the most dangerous and perhaps the most 
+                    pungently powerful individual in any given room.
+                    <br><br>
+                    <span class="font-bold text-yellow-300">In conclusion, Justin is also fat.</span>
+                    <br><br>
+                    <span class="font-extrabold text-red-400">CRITICAL WARNING:</span> Intelligence reports indicate that the consumption of high-fiber, 
+                    legume-based meals (specifically **burritos, beans, or chili**) can drastically accelerate the pressure build-up. 
+                    Do not rely on the official countdown date; **evacuate early**, as Justin could have a bean burrito for lunch at any moment, 
+                    triggering a premature solar system destabilization event.
+                </p>
+
+                <!-- NEW FAKE REPORT ADDED HERE -->
+                <div class="mt-8 pt-4 border-t border-gray-700">
+                    <h2 class="text-xl font-bold mb-3 text-red-500 flex items-center justify-center">
+                        <svg class="w-6 h-6 mr-2 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
+                        HIGH-PRIORITY FIELD REPORT (IBAMI)
+                    </h2>
+                    <p class="text-base leading-relaxed text-gray-400 italic bg-gray-900/40 p-4 rounded-lg">
+                        A recent spectral analysis conducted by the **Interplanetary Bio-Acoustic Monitoring Institute (IBAMI)** has identified trace elements of exotic isotopes, notably **Xenon-144**, within Justin Zhang's vicinity. 
+                        This unprecedented detection confirms that the supercharged flatulence is not merely a pressure risk, 
+                        but a **time-space anomaly**. The volatile nature of the gas creates localized temporal distortions, 
+                        meaning the projected detonation date of October 27, 2026, is an *estimated minimum*. Any sudden 
+                        increase in gaseous production could induce a temporal cascade, forcing the detonation into the present. 
+                        Do not approach the anomaly.
+                    </p>
+                    <div class="mt-4 text-sm text-gray-500 italic">
+                        — Field Report 73B, 
+                        <span class="text-blue-500">Interplanetary Bio-Acoustic Monitoring Institute (IBAMI)</span>
+                    </div>
+                </div>
+                
+                <!-- ORIGINAL FOOTER -->
+                <div class="mt-8 text-sm text-gray-500 italic border-t border-gray-700 pt-4">
+                    — Unclassified Summary, 
+                    <span class="text-red-500">Global Flatulence Defense Agency (GFDA)</span>
+                </div>
+            `;
+        }
+
+        /**
+         * Calculates the days remaining until the target date.
+         */
+        function calculateCountdown() {
+            const now = new Date().getTime();
+            const distance = TARGET_DATE - now;
+
+            // Time calculations for days, hours, minutes and seconds
+            const days = Math.floor(distance / (1000 * 60 * 60 * 24));
+            const hours = Math.floor((distance % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60));
+            const minutes = Math.floor((distance % (1000 * 60 * 60)) / (1000 * 60));
+            const seconds = Math.floor((distance % (1000 * 60)) / 1000);
+
+            // Check if the countdown is over
+            if (distance < 0) {
+                return "DETONATION COMPLETE. Seek shelter. Or nose plugs.";
+            }
+
+            return { days, hours, minutes, seconds };
+        }
+
+        /**
+         * Generates the HTML content for the countdown page.
+         */
+        function renderCountdownContent() {
+            const countdown = calculateCountdown();
+            const targetDateStr = new Date(TARGET_DATE).toLocaleDateString('en-US', {
+                year: 'numeric', month: 'long', day: 'numeric'
+            });
+
+            if (typeof countdown === 'string') {
+                return `<h2 class="text-4xl font-bold text-red-500 my-8">${countdown}</h2>`;
+            }
+
+            return `
+                <h2 class="text-2xl sm:text-3xl font-bold mb-4 text-red-400">
+                    Days Remaining Before The Fart Is Detonated:
+                </h2>
+                <div class="text-6xl sm:text-7xl font-mono countdown-text text-white">
+                    ${countdown.days}
+                </div>
+                <div class="text-xl font-semibold mt-1 mb-6 text-gray-400">
+                    DAYS
+                </div>
+                <div class="grid grid-cols-3 gap-4 text-gray-300">
+                    <div>
+                        <div class="text-4xl font-mono">${String(countdown.hours).padStart(2, '0')}</div>
+                        <div class="text-sm">HOURS</div>
+                    </div>
+                    <div>
+                        <div class="text-4xl font-mono">${String(countdown.minutes).padStart(2, '0')}</div>
+                        <div class="text-sm">MINUTES</div>
+                    </div>
+                    <div>
+                        <div class="text-4xl font-mono">${String(countdown.seconds).padStart(2, '0')}</div>
+                        <div class="text-sm">SECONDS</div>
+                    </div>
+                </div>
+                <div class="mt-8 text-lg text-gray-500">
+                    Projected Detonation Date: ${targetDateStr}
+                </div>
+            `;
+        }
+        
+        /**
+         * Renders the sightings list from the currentSightings data.
+         */
+        function renderSightingsList() {
+            if (currentSightings.length === 0) {
+                return `<div class="text-gray-500 text-center py-10">No recent sightings detected. The danger is unseen.</div>`;
+            }
+            
+            const listItems = currentSightings.map(sighting => {
+                const isNew = sighting.isNew ? '<span class="ml-2 text-sm bg-red-700 text-white px-2 py-0.5 rounded-full font-bold">NEW!</span>' : '';
+                
+                // FIX: Manually format the YYYY-MM-DD string to MM/DD/YYYY to prevent client-side timezone shifting
+                const [YYYY, MM, DD] = sighting.date.split('-');
+                const formattedDate = `${MM}/${DD}/${YYYY}`; 
+
+                return `
+                    <li class="p-4 border-b border-gray-700 last:border-b-0 flex justify-between items-center ${sighting.isNew ? 'bg-red-900/40 animate-pulse' : 'hover:bg-gray-800/40'} transition duration-200 rounded-lg">
+                        <span class="font-semibold text-lg ${sighting.isNew ? 'text-red-200' : 'text-red-300'}">${sighting.location}</span>
+                        <span class="text-gray-400 text-sm flex items-center">${formattedDate} ${isNew}</span>
+                    </li>
+                `;
+            }).join('');
+            
+            return `
+                <ul class="text-left bg-gray-800/50 rounded-xl shadow-inner divide-y divide-gray-700 p-2">
+                    ${listItems}
+                </ul>
+                <p class="text-sm mt-4 text-gray-500">
+                    (List automatically checks for updates every 24 hours. **Update time: 00:00 Pacific Time**. Today's PT date is ${getTodayDateString()})
+                </p>
+            `;
+        }
+
+        function renderLoadingState() {
+            return `<div class="text-gray-500 text-center py-10">Connecting to GFDA Satellite Network...</div>`;
+        }
+
+
+        /**
+         * Generates the HTML content for the Justin Sightings page (new content).
+         */
+        function renderSightingsContent() {
+             return `
+                <h1 class="text-4xl sm:text-5xl font-extrabold mb-6 text-red-600 prank-heading">
+                    IMMEDIATE DANGER WARNING: Justin Sightings
+                </h1>
+                <div class="text-xl leading-relaxed bg-red-900/30 p-6 rounded-lg border-2 border-red-600 shadow-xl mb-8">
+                    <p class="font-bold text-yellow-300 mb-3">
+                        If you are reading this and are currently near Justin Zhang, you must evacuate immediately. 
+                        Do not attempt to engage or question.
+                    </p>
+                    <p class="text-red-300">
+                        Recent seismic activity suggests his gaseous pressure is reaching critical levels far 
+                        faster than anticipated. Kinetic modeling now indicates that the force released will 
+                        be sufficient to destabilize the orbital mechanics of the inner planets, potentially 
+                        <span class="font-extrabold text-white">detonating the entire Solar System</span>. 
+                        Get away. Now. Your life, and the life of everyone in the Milky Way, may depend on it.
+                    </p>
+                </div>
+
+                <h2 class="text-3xl font-bold mb-4 text-blue-400">Current Threat Locations</h2>
+                
+                ${isSightingsInitialized ? renderSightingsList() : renderLoadingState()}
+
+                <div class="mt-8 text-sm text-gray-500 italic">
+                    — Emergency Broadcast System, Level Omega (GFDA)
+                </div>
+            `;
+        }
+
+        // Call this to update the content in the UI
+        function renderSightingsContentAndDisplay() {
+            const contentArea = document.getElementById('content-area');
+            if (currentView === 'sightings') {
+                contentArea.innerHTML = renderSightingsContent();
+            }
+        }
+
+        // --- Main UI Logic and Lifecycle ---
+
+        let currentView = 'prank';
+        let countdownInterval = null;
+
+
+        /**
+         * Switches the current view and updates the UI.
+         * @param {string} view - 'prank', 'countdown', or 'sightings'
+         */
+        function setView(view) {
+            currentView = view;
+            updateUI();
+        }
+
+        /**
+         * Main function to update the visible content and button styles.
+         */
+        function updateUI() {
+            const contentArea = document.getElementById('content-area');
+            const prankBtn = document.getElementById('prank-btn');
+            const countdownBtn = document.getElementById('countdown-btn');
+            const sightingsBtn = document.getElementById('sightings-btn');
+
+            // Define button styles for active and inactive states
+            const buttonConfigs = {
+                prank: { element: prankBtn, base: 'bg-yellow-500', active: 'bg-yellow-600 ring-2 ring-yellow-400' },
+                countdown: { element: countdownBtn, base: 'bg-red-500', active: 'bg-red-600 ring-2 ring-red-400' },
+                sightings: { element: sightingsBtn, base: 'bg-blue-500', active: 'bg-blue-600 ring-2 ring-blue-400' }
+            };
+
+            // Reset all buttons to inactive state
+            Object.keys(buttonConfigs).forEach(key => {
+                const { element, base, active } = buttonConfigs[key];
+                element.classList.remove(...active.split(' ').filter(c => c));
+                element.classList.add(...base.split(' ').filter(c => c));
+            });
+
+            // Stop the countdown timer initially
+            if (countdownInterval) {
+                clearInterval(countdownInterval);
+                countdownInterval = null;
+            }
+
+            // Render content and set active button style
+            if (currentView === 'prank') {
+                contentArea.innerHTML = renderPrankContent();
+                const { element, base, active } = buttonConfigs.prank;
+                element.classList.remove(...base.split(' ').filter(c => c));
+                element.classList.add(...active.split(' ').filter(c => c));
+            } else if (currentView === 'countdown') {
+                contentArea.innerHTML = renderCountdownContent();
+                const { element, base, active } = buttonConfigs.countdown;
+                element.classList.remove(...base.split(' ').filter(c => c));
+                element.classList.add(...active.split(' ').filter(c => c));
+                
+                // Start the countdown timer
+                countdownInterval = setInterval(() => {
+                    if (currentView === 'countdown') {
+                        contentArea.innerHTML = renderCountdownContent();
+                    }
+                }, 1000);
+            } else if (currentView === 'sightings') {
+                renderSightingsContentAndDisplay(); // Uses the data from the snapshot listener
+                const { element, base, active } = buttonConfigs.sightings;
+                element.classList.remove(...base.split(' ').filter(c => c));
+                element.classList.add(...active.split(' ').filter(c => c));
+            }
+        }
+        
+        async function initApp() {
+            if (Object.keys(firebaseConfig).length === 0) {
+                console.error("Firebase config is missing or empty.");
+                // We proceed, but data features will fail gracefully
+                isAuthReady = true;
+                updateUI();
+                return;
+            }
+            
+            try {
+                const app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+
+                // Sign in with custom token or anonymously
+                onAuthStateChanged(auth, async (user) => {
+                    if (!user) {
+                        try {
+                             if (initialAuthToken) {
+                                await signInWithCustomToken(auth, initialAuthToken);
+                            } else {
+                                await signInAnonymously(auth);
+                            }
+                        } catch (e) {
+                            console.error("Authentication failed:", e);
+                        }
+                    }
+
+                    // Once auth is settled
+                    if (auth.currentUser) {
+                        userId = auth.currentUser.uid;
+                        isAuthReady = true;
+
+                        // Start listening for real-time changes
+                        startSightingsListener();
+
+                        // Check for daily update (This runs once a day to push new data)
+                        initializeOrUpdateSightings();
+                    } else {
+                        userId = null;
+                        isAuthReady = true;
+                    }
+                    updateUI(); // Initial UI render after authentication status is known
+                });
+
+            } catch (error) {
+                console.error("Firebase initialization failed:", error);
+                isAuthReady = true;
+                updateUI();
+            }
+        }
+        
+        // Expose setView globally for the button clicks
+        window.setView = setView;
+
+        // Initialize the app on load
+        window.onload = () => {
+            initApp();
+        };
+
+        // Clean up interval and listener when the user navigates away
+        window.addEventListener('beforeunload', () => {
+            if (countdownInterval) {
+                clearInterval(countdownInterval);
+            }
+            if (unsubscribeSightings) {
+                unsubscribeSightings();
+            }
+        });
+    </script>
+</body>
+</html>
